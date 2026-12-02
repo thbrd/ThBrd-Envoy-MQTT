@@ -7,8 +7,10 @@
   "ENVOY_USER": "secret",
   "ENVOY_PASSWORD": "secret",
   "ENVOY_USER_PASS": "secret",
-  "USE_FREEDS": "False",
+  "ENVOY_ACCESS_TOKEN": "",
+  "ENVOY_USE_HTTPS": false,
+  "USE_FREEDS": false,
   "MQTT_TOPIC": "/envoy/json",
-  "DEBUG": "False",
-  "BATTERY_INSTALLED": "False"
+  "DEBUG": false,
+  "BATTERY_INSTALLED": false
   }

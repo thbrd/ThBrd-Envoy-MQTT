@@ -1,17 +1,26 @@
 # Python script: `Enphase Envoy mqtt json for Home Assistant`
 
-A Python script that takes a real time json stream from an Enphase Envoy and publishes to a mqtt broker. This can then be used within Home Assistant or for other applications. The data updates at least once per second with negligible load on the Envoy.
+A Python script that reads local Enphase Envoy data and publishes it to an MQTT broker for Home Assistant and other applications. This ThBrd fork is based on [vk2him's Enphase Envoy MQTT app](https://github.com/vk2him/Enphase-Envoy-mqtt-json).
+
+With firmware D8 and `BATTERY_INSTALLED` off, the fork polls `/production.json` over HTTPS. It publishes the full response to `/envoy/json` by default and a rounded watt value to `Inverter/GridWatts`. The poll interval controls how often the app reads the gateway. The gateway determines when the readings change.
 
 Now works with 7.x.x and 8.x.x firmware - thanks to @helderd
 
-**Note - September 2024 - added ability to utilise Battery data on V7 or V8 firmware (v5 not supported) - to enable, turn on the toggle switch BATTERY_INSTALLED in configuration, then setup templates per Battery examples below - thanks to @Underlyingglitch**
+**Note - November 2026** - The app reuses its HTTP session between requests. `POLL_INTERVAL` and `RETRY_DELAY` control the wait after successful and failed requests. The default pause is one second for production data and 0.6 seconds for meter readings and battery live data. Thanks to @justinh998.
 
-**NOTE - this is a breaking change to your templates if you enable the battery Option**
+**Note - June 2026 - Changes to Home Assistant OS introduced in Version core-2026.6.4 seem to have broken the Stream for Raspberry Pi users. Code now modified to restore RPi functionality**
+
+**Note - June 2026 - Adding option to Install as a Standalone Container - refer to Method 3 below. Thanks to @bo0tzz**
+
+**Note - December 2025 - FW D8.3.5286 (da7504) and probably onwards removed the non-SSL, port 80 & http://.. endpoints from local Envoys but https:// ones are (still) available. Added the ENVOY_USE_HTTPS toggle switch in the configuration to address this and make the add-on use https:// based requests. with thanks to https://github.com/joergbattermann**
+
+**Note - September 2024 - added ability to utilise Battery data on V7 or V8 firmware (v5 not supported) - to enable, turn on the toggle switch BATTERY_INSTALLED in configuration, then setup templates per Battery examples below - this is a breaking change to your templates if you enable the battery Option- thanks to @Underlyingglitch**
+
 
 # Requirements
 
 - An Enphase Envoy running 5.x.x, 7.x.x or 8.x.x firmware.
-- For 7.x.x and 8.x.x a token is automatically downloaded from Enphase every time the addon is started, so you must include your Enphase account username and password in configutaion
+- Firmware 7 and 8 use an Enphase access token. Configure `ENVOY_USER` and `ENVOY_USER_PASS` for automatic retrieval or provide a token in `ENVOY_ACCESS_TOKEN`.
 - A mqtt broker that is already running - this can be external or use the `Mosquitto broker` from the Home Assistant Add-on store
     - If you use the HA broker add-on, create a Home Assistant user/password for mqtt as described in the `Mosquitto broker` installation instructions
 
@@ -19,7 +28,7 @@ Now works with 7.x.x and 8.x.x firmware - thanks to @helderd
 
 1) Add this Repository to your Home Assistant by clicking this button  
 
-[![Open your Home Assistant instance and show the add add-on repository dialog with a specific repository URL pre-filled.](https://my.home-assistant.io/badges/supervisor_add_addon_repository.svg)](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https://github.com/vk2him/Enphase-Envoy-mqtt-json)
+[![Open your Home Assistant instance and show the add add-on repository dialog with a specific repository URL pre-filled.](https://my.home-assistant.io/badges/supervisor_add_addon_repository.svg)](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https://github.com/thbrd/Enphase-Envoy-mqtt-json-ThBrd)
 
 ![Supports aarch64 Architecture][aarch64-shield]
 ![Supports amd64 Architecture][amd64-shield]
@@ -33,7 +42,7 @@ Now works with 7.x.x and 8.x.x firmware - thanks to @helderd
 [armv7-shield]: https://img.shields.io/badge/armv7-yes-green.svg
 [i386-shield]: https://img.shields.io/badge/i386-yes-green.svg
 
-2) After adding the Repository, you'll see a new section titled "vk2him's Enphase add-on repository"
+2) After adding the repository, find the ThBrd Enphase section in the app store.
 3) Click to install "Stream mqtt from Enphase Envoy"
 4) After it's installed, click on "Configuration" and enter required settings __Note:__ "MQTT_HOST" will be the IP address for your mqtt broker, so this will probably be the IP address of your Home Assistant
 5) Optionally slide switch to enable Watchdog and/or Auto update
@@ -47,9 +56,13 @@ Now works with 7.x.x and 8.x.x firmware - thanks to @helderd
             [cont-init.d] done.
             [services.d] starting services
             [services.d] done.
-            06/04/2022 16:52:14  Connected to 192.168.1.74:1883
-            /envoy/json
-7) mqtt steam will now be sent to your broker
+            Connected to 192.168.1.74:1883
+            Subscribed to MQTT_TOPIC: /envoy/json
+7) The app starts publishing MQTT readings.
+
+### Enphase sign-in
+
+Leave `ENVOY_ACCESS_TOKEN` unset to use automatic token retrieval. The app caches the token and requests a new one if the gateway returns HTTP 401. If automatic sign-in fails or your account uses two-step verification, use a token from the [Enphase token portal](https://entrez.enphaseenergy.com). Sign in, select your system and gateway, then choose **Create access token**. In the app configuration, show unused optional options and paste the result into `ENVOY_ACCESS_TOKEN`. The app uses that token until you replace or clear the setting.
 
 ## `configuration.yaml` configuration examples For FW 5
 ```yaml
@@ -95,7 +108,7 @@ sensor:
     device_class: voltage
 #
 ```
-## `configuration.yaml` configuration examples For FW 7 and FW 8
+## `configuration.yaml` configuration examples for FW 7
 ```yaml
 mqtt:
   sensor:
@@ -133,7 +146,13 @@ mqtt:
       device_class: power_factor
 ```
 
-## `configuration.yaml` configuration examples For FW 8 (with batteries)
+## MQTT readings for FW 8 with `BATTERY_INSTALLED` off
+
+`/envoy/json` contains the complete `/production.json` response. A production sensor can read `value_json.production[0].wNow`.
+
+The app also publishes a rounded number of watts on `Inverter/GridWatts`, regardless of `USE_FREEDS`. It takes the first `consumption` entry's `wNow` when available and falls back to the first `production` entry's `wNow`. If neither entry contains a numeric value, the app still publishes the full response on `/envoy/json`.
+
+## `configuration.yaml` configuration examples for FW 8 (with batteries)
 ```yaml
 mqtt:
   sensor:
@@ -294,30 +313,71 @@ sensor:
     state_class: measurement
     device_class: power
 
-  - platform: template
-    sensors:
-      exporting:
-        friendly_name: "Current MQTT Energy Exporting"
-        value_template: "{{ [0, (states('sensor.mqtt_production') | int(0) - states('sensor.mqtt_consumption') | int(0))] | max }}"
-        unit_of_measurement: "W"
-        icon_template: mdi:flash
-      importing:
-        friendly_name: "Current MQTT Energy Importing"
-        value_template: "{{ [0, (states('sensor.mqtt_consumption') | int(0) - states('sensor.mqtt_production') | int(0))] | max }}"
-        unit_of_measurement: "W"
-        icon_template: mdi:flash
-      solarpower:
-        friendly_name: "Solar MQTT Power"
-        value_template: "{{ states('sensor.mqtt_production')}}"
-        unit_of_measurement: "W"
-        icon_template: mdi:flash
+### December 2025 - PLEASE NOTE !!!
+#
+#   If you have an existing template: entry in your configuration.yaml, add the following code WITHOUT the template: line as you are only allowed one template: in your configuration.yaml . Also ensure the added lines align correctly with other entries in that template: section
+
+template:
+  - sensor:
+    - unit_of_measurement: W
+      default_entity_id: sensor.exporting_mqtt
+      icon: mdi:flash
+      name: Current MQTT Energy Exporting
+      state: '{{ [0, (states(''sensor.mqtt_production'') | int(0) - states(''sensor.mqtt_consumption'')
+        | int(0))] | max }}'
+
+  - sensor:
+    - unit_of_measurement: W
+      default_entity_id: sensor.importing_mqtt
+      icon: mdi:flash
+      name: Current MQTT Energy Importing
+      state: '{{ [0, (states(''sensor.mqtt_consumption'') | int(0) - states(''sensor.mqtt_production'')
+        | int(0))] | max }}'
+
+  - sensor:
+    - unit_of_measurement: W
+      default_entity_id: sensor.solarpower_mqtt
+      icon: mdi:flash
+      name: Solar MQTT Power
+      state: '{{ states(''sensor.mqtt_production'')}}'
+
 ```
 
 # Installation Method 2 - as a stand-alone install on a Linux host
 
 - Copy to you Linux host in the directory of your choosing 
-`git clone https://github.com/vk2him/Enphase-Envoy-mqtt-json`
-- Configure settings in `/data/options.json`
+`git clone https://github.com/thbrd/Enphase-Envoy-mqtt-json-ThBrd`
+- Configure settings in `data/options.json`, **or** provide them as environment variables (see below)
+
+### Configuration via environment variables
+
+Every setting can be supplied as an environment variable of the same name. This
+is handy for stand-alone, systemd or container deployments where you would
+rather not edit `data/options.json`. Environment variables take precedence over
+values in `data/options.json`, and when no `data/options.json` exists the script
+runs entirely from the environment.
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `MQTT_HOST` | _(required)_ | MQTT broker host |
+| `MQTT_PORT` | `1883` | MQTT broker port |
+| `MQTT_TOPIC` | `/envoy/json` | Topic to publish Envoy JSON to |
+| `MQTT_USER` | _(none)_ | MQTT username |
+| `MQTT_PASSWORD` | _(none)_ | MQTT password |
+| `ENVOY_HOST` | `envoy.local` | Envoy IP/hostname |
+| `ENVOY_USE_HTTPS` | `false` | Start the `/info` request with HTTPS. When off, `/info` tries HTTP, then HTTPS. The FW 8 production endpoint uses HTTPS. |
+| `ENVOY_USER` | _(none)_ | Enphase Enlighten account email (FW7/8 token) |
+| `ENVOY_USER_PASS` | _(none)_ | Enphase Enlighten account password (FW7/8 token) |
+| `ENVOY_ACCESS_TOKEN` | _(none)_ | Optional manual access token from the Enphase token portal (FW7/8) |
+| `USE_FREEDS` | `false` | Publish the FREEDS topic for the meter and battery routes |
+| `BATTERY_INSTALLED` | `false` | Use the battery live-data endpoint |
+| `DEBUG` | `false` | Verbose debug logging |
+| `POLL_INTERVAL` | `0.6` (`1.0` for `production.json`) | Seconds to wait after a successful poll (FW7/8 only). Leave unset to use default timings. |
+| `RETRY_DELAY` | `0` | Seconds to wait after a failed request. Authentication errors wait at least 30 seconds. |
+
+Booleans accept `true` or `false`. Numeric values use a dot as decimal
+separator (e.g. `0.6`); invalid values fall back to the default. The path to
+the options file can be overridden with `OPTIONS_FILE`.
 
 __Note:__
 
@@ -359,7 +419,7 @@ Create a file called envoy.service with your favourite file editor and add the f
 
 [Unit]
 Description=Envoy stream to MQTT
-Documentation=https://github.com/vk2him/Enphase-Envoy-mqtt-json
+Documentation=https://github.com/thbrd/Enphase-Envoy-mqtt-json-ThBrd
 After=network.target mosquitto.service
 StartLimitIntervalSec=0
 
@@ -434,6 +494,35 @@ To stop it running use
 
 ```
 launchctl unload ~/Library/LaunchAgents/envoy.plist
+```
+
+# Installation Method 3 - as a stand-alone Docker container
+
+A `Dockerfile.standalone` is included for running the script without Home
+Assistant. Build the image from this fork to get the D8 production route.
+
+Put your `options.json` (see the example in `data/options.json`) in a directory
+on the host and bind-mount it to `/app/data`. The Envoy token is cached in the
+same directory, so it persists across restarts.
+
+### Building and running the image
+
+```bash
+docker build -f Dockerfile.standalone -t enphase-envoy-mqtt-json-thbrd .
+docker run -d --name envoy-mqtt --restart unless-stopped \
+  -v /path/to/envoy-config:/app/data \
+  enphase-envoy-mqtt-json-thbrd
+```
+
+### docker-compose
+
+```yaml
+services:
+  envoy-mqtt:
+    image: enphase-envoy-mqtt-json-thbrd
+    restart: unless-stopped
+    volumes:
+      - ./envoy-config:/app/data
 ```
 
 # Example output for FW 5
@@ -552,7 +641,7 @@ __Note:__ Data is provided for three phases - unused phases have values of `0.0`
         "pf": = Power Factor
         "f": =  Frequency
 ```          
-# Example output for FW 7 and FW 8
+# Example output for FW 7
 The resulting mqtt topic should look like this example:
 ```
 [
@@ -702,4 +791,3 @@ The resulting mqtt topic should look like this example:
 If this project helps you, you can give me a cup of coffee<br/>
 [![Donate](https://img.shields.io/badge/Donate-PayPal-green.svg)](https://paypal.me/vk2him)
 <br/><br/>
-

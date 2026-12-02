@@ -26,17 +26,42 @@ import xml.etree.ElementTree as ET
 #disable warnings of self signed certificate https
 urllib3.disable_warnings()
 import paho.mqtt.client as mqtt
-client = mqtt.Client()
+
 pp = pprint.PrettyPrinter()
 import xml.etree.ElementTree as ET
 import hashlib
+import math
 import os
+from pathlib import Path
+session = requests.Session()
 
 
-with open("data/options.json", "r") as f:
-    option_dict = json.load(f)
-# print(option_dict["x"])
+# Settings come from environment variables, then data/options.json (optional).
+options_file = os.environ.get("OPTIONS_FILE", "data/options.json")
+if os.path.exists(options_file):
+    with open(options_file, "r") as f:
+        option_dict = json.load(f)
+else:
+    option_dict = {}
 
+
+def get_option(key, default=None):
+    return os.environ.get(key, option_dict.get(key, default))
+
+
+def get_bool_option(key, default=False):
+    value = get_option(key, default)
+    if isinstance(value, bool):
+        return value
+    return str(value).strip().lower() == "true"
+
+def get_float_option(key, default):
+    value = get_option(key, default)
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        print(f'Invalid value for {key}: using default {default}')
+        return float(default)
 ##
 
 now = datetime.now()
@@ -49,25 +74,28 @@ dt_string = now.strftime("%d/%m/%Y %H:%M:%S")
 # I use the Home Assistant Mosquito broker add-on but you can use an external one if needed
 # python
 
-MQTT_HOST = option_dict["MQTT_HOST"]  # Note - if issues connecting, use FQDN for broker IP instead of hassio.local
-MQTT_PORT = option_dict["MQTT_PORT"]
-MQTT_TOPIC = option_dict["MQTT_TOPIC"]  # Note - if you change this topic, you'll need to also change the value_templates in configuration.yaml
-MQTT_USER = option_dict["MQTT_USER"]     # As described in the Documentation for the HA Mosquito broker add-on, the MQTT user/password are the user setup for mqtt
-MQTT_PASSWORD = option_dict["MQTT_PASSWORD"]    # If you use an external broker, use those details instead
-ENVOY_HOST = option_dict["ENVOY_HOST"]  # ** Enter envoy-s IP. Note - use FQDN and not envoy.local if issues connecting 
-ENVOY_USER= option_dict["ENVOY_USER"]
-ENVOY_USER_PASS= option_dict["ENVOY_USER_PASS"]
-USE_FREEDS= option_dict["USE_FREEDS"]
-BATTERY_INSTALLED= option_dict["BATTERY_INSTALLED"]
-DEBUG= option_dict["DEBUG"]
+MQTT_HOST = get_option("MQTT_HOST")  # Note - if issues connecting, use FQDN for broker IP instead of hassio.local
+MQTT_PORT = int(get_option("MQTT_PORT", 1883))
+MQTT_TOPIC = get_option("MQTT_TOPIC", "/envoy/json")  # Use the same topic in your MQTT sensors.
+MQTT_USER = get_option("MQTT_USER")     # As described in the Documentation for the HA Mosquito broker add-on, the MQTT user/password are the user setup for mqtt
+MQTT_PASSWORD = get_option("MQTT_PASSWORD")    # If you use an external broker, use those details instead
+ENVOY_HOST = get_option("ENVOY_HOST", "envoy.local")  # ** Enter envoy-s IP. Note - use FQDN and not envoy.local if issues connecting
+ENVOY_USE_HTTPS= get_bool_option("ENVOY_USE_HTTPS")
+ENVOY_USER= get_option("ENVOY_USER")
+ENVOY_USER_PASS= get_option("ENVOY_USER_PASS")
+ENVOY_ACCESS_TOKEN = (get_option("ENVOY_ACCESS_TOKEN") or "").strip()
+USE_FREEDS= get_bool_option("USE_FREEDS")
+BATTERY_INSTALLED= get_bool_option("BATTERY_INSTALLED")
+DEBUG= get_bool_option("DEBUG")
 MQTT_TOPIC_FREEDS = "Inverter/GridWatts"
+RETRY_DELAY = get_float_option("RETRY_DELAY", 0)
 ####  End Settings - no changes after this line
 
 #Password generator
 userName = b'installer'
 DEFAULT_REALM = b'enphaseenergy.com'
 gSerialNumber = None
-tokenfile = 'data/token.txt'
+TOKEN_FILE = Path("data/token.txt")
 ####  End Settings - no changes after this line
 
 #json validator
@@ -80,89 +108,143 @@ def is_json_valid(json_data):
         return False
     return True
 
-# Get info
-url_info ='http://%s/info' % ENVOY_HOST
-response_info = requests.get(url_info, verify=False)
-if response_info.status_code != 200:
-    print(dt_string,'Failed connect to Envoy to get info got ', response_info, 'Verify URL', url_info )
-else:
-    root = ET.fromstring(response_info.content)
-    serialNumber = [child.text for child in root.iter('sn')]
-    version = [child.text for child in root.iter('software')]
-
-if len(serialNumber) != 0:
-    serialNumber = serialNumber[0]
-    print(dt_string,'Serial number:', serialNumber)
-else:
-    print (dt_string,'Cannot decode serial number did not got valid XML for <sn> from ', url_info)
-    print (dt_string,'Response content:', response_info.content)
-
-if len(version) != 0:
-    if version[0].count('D7.') == 1:
-        print (dt_string,'Detected FW version 7')
-        envoy_version=7
-    elif version[0].count('D8.') == 1:
-        print (dt_string,'Detected Firmware version D8')
-        envoy_version=8
-    elif version[0].count('R5.') == 1:
-        print (dt_string,'Detected Firmware version R5')
-        envoy_version=5
-    elif version[0].count('D5.') == 1:
-        print (dt_string,'Detected Firmware version D5')
-        envoy_version=5
-    else:
-        print (dt_string,'Cannot match firmware version, got ', version)
-else:
-    print (dt_string,'Cannot decode firmware version, did not got valid XML for <software> from ', url_info)
-    print (dt_string,'Response content:', response_info.content)
-
-if USE_FREEDS:
-    print (dt_string,'FREEDS is active, using topic:', MQTT_TOPIC_FREEDS)
-else:
-    print (dt_string,'FREEDS is inactive')
-
-#Token generator
-def token_gen(token):
-    if token is None or token=='':
-        print(dt_string,'Generating new token')
-        data = {'user[email]': ENVOY_USER, 'user[password]': ENVOY_USER_PASS}
-        if DEBUG: print(dt_string, 'Token data:', data)
-        response = requests.post('https://enlighten.enphaseenergy.com/login/login.json?', data=data)
-        if response.status_code != 200:
-            print(dt_string,'Failed connect to https://enlighten.enphaseenergy.com/login/login.json? to generate token part 1 got', response, ' using this info', data )
-        else:
-            if DEBUG: print(dt_string, 'Token response', response.text)
-            response_data = json.loads(response.text)
-            data = {'session_id': response_data['session_id'], 'serial_num': serialNumber, 'username': ENVOY_USER}
-            response = requests.post('https://entrez.enphaseenergy.com/tokens', json=data)
-            if response.status_code != 200:
-                print(dt_string,'Failed connect to https://entrez.enphaseenergy.com/tokens to generate token part 2 got', response, ' using this info', data )
-            else:
-                print(dt_string,'Token generated', response.text)
-                with open(tokenfile, 'w') as f:
-                    f.write(response.text)
-                return response.text
-    else:
-        return token
-
-#cache token
-if envoy_version != 5:
-    if not os.path.exists(tokenfile):
-        with open(tokenfile, 'w') as f:
-            f.write('')
-
-    with open(tokenfile, 'r') as f:
+def read_envoy_info():
+    schemes = ("https",) if ENVOY_USE_HTTPS else ("http", "https")
+    for scheme in schemes:
+        url = f"{scheme}://{ENVOY_HOST}/info"
         try:
-            ENVOY_TOKEN = f.read()
-            if ENVOY_TOKEN:
-                print (dt_string, 'Read token from file',tokenfile,': ',ENVOY_TOKEN)
-                pass
-            else:
-                print (dt_string, 'No token in file:', tokenfile)
-                ENVOY_TOKEN=token_gen(None)
-                pass
-        except Exception as e:
-            print(e)
+            response = session.get(url, timeout=5, verify=False)
+            response.raise_for_status()
+            info = ET.fromstring(response.content)
+        except (requests.RequestException, ET.ParseError) as error:
+            print(dt_string, f"Unable to read {url}: {error}")
+            continue
+
+        serial = (info.findtext(".//sn") or "").strip()
+        firmware = (info.findtext(".//software") or "").strip()
+        if serial and firmware:
+            print(dt_string, f"Read Envoy information via {scheme.upper()}")
+            return serial, firmware
+        print(dt_string, f"The response from {url} has no serial number or firmware version.")
+
+    raise SystemExit("Could not read Envoy information. Check ENVOY_HOST and HTTPS settings.")
+
+
+serialNumber, firmware_version = read_envoy_info()
+if firmware_version.startswith(("R5.", "D5.")):
+    envoy_version = 5
+elif firmware_version.startswith("D7."):
+    envoy_version = 7
+elif firmware_version.startswith("D8."):
+    envoy_version = 8
+else:
+    raise SystemExit(f"Unsupported Envoy firmware version: {firmware_version}")
+print(dt_string, f"Detected Envoy firmware {firmware_version}")
+
+if USE_FREEDS or (envoy_version == 8 and not BATTERY_INSTALLED):
+    print(dt_string, "Publishing power readings to:", MQTT_TOPIC_FREEDS)
+
+
+class EnvoyAuthError(RuntimeError):
+    """An Enphase account or local access token could not be used."""
+
+
+def request_enphase_token():
+    if not ENVOY_USER or not ENVOY_USER_PASS:
+        raise EnvoyAuthError("Set ENVOY_USER and ENVOY_USER_PASS or provide ENVOY_ACCESS_TOKEN.")
+
+    print(dt_string, "Requesting a new Enphase access token")
+    try:
+        login = requests.post(
+            "https://enlighten.enphaseenergy.com/login/login.json?",
+            data={"user[email]": ENVOY_USER, "user[password]": ENVOY_USER_PASS},
+            timeout=15,
+        )
+    except requests.RequestException:
+        raise EnvoyAuthError("Could not reach Enphase Enlighten. Check internet access.") from None
+
+    if login.status_code != 200:
+        raise EnvoyAuthError(
+            f"Enphase sign-in failed (HTTP {login.status_code}). "
+            "Check your Enphase credentials or supply ENVOY_ACCESS_TOKEN."
+        )
+
+    try:
+        login_data = login.json()
+    except ValueError:
+        login_data = None
+    session_id = login_data.get("session_id") if isinstance(login_data, dict) else None
+    if not session_id:
+        raise EnvoyAuthError(
+            "Enphase sign-in did not return a session ID. "
+            "If your account uses two-step verification, supply ENVOY_ACCESS_TOKEN."
+        )
+
+    try:
+        response = requests.post(
+            "https://entrez.enphaseenergy.com/tokens",
+            json={"session_id": session_id, "serial_num": serialNumber, "username": ENVOY_USER},
+            timeout=15,
+        )
+    except requests.RequestException:
+        raise EnvoyAuthError("Could not reach the Enphase token service.") from None
+
+    if response.status_code != 200:
+        raise EnvoyAuthError(
+            f"Enphase token request failed (HTTP {response.status_code}). "
+            "Check that your Enphase account has access to this gateway or supply ENVOY_ACCESS_TOKEN."
+        )
+
+    token = response.text.strip()
+    parts = token.split(".")
+    if len(parts) != 3 or not all(parts) or any(character.isspace() for character in token):
+        raise EnvoyAuthError("Enphase returned an invalid access token. Supply ENVOY_ACCESS_TOKEN.")
+
+    try:
+        TOKEN_FILE.parent.mkdir(parents=True, exist_ok=True)
+        TOKEN_FILE.write_text(token, encoding="utf-8")
+    except OSError:
+        print(dt_string, "Could not cache the Enphase access token. It will be requested again at restart.")
+    print(dt_string, "Enphase access token received")
+    return token
+
+
+def get_authenticated_envoy(url):
+    global ENVOY_TOKEN
+    headers = {"Authorization": f"Bearer {ENVOY_TOKEN}"}
+    response = session.get(url, timeout=5, verify=False, headers=headers)
+
+    if response.status_code == 401 and not ENVOY_ACCESS_TOKEN:
+        ENVOY_TOKEN = request_enphase_token()
+        headers = {"Authorization": f"Bearer {ENVOY_TOKEN}"}
+        response = session.get(url, timeout=5, verify=False, headers=headers)
+
+    if response.status_code in (401, 403):
+        raise EnvoyAuthError(
+            f"The Envoy rejected the access token (HTTP {response.status_code}). "
+            "Check that the token is valid for this gateway and update ENVOY_ACCESS_TOKEN if needed."
+        )
+    return response, headers
+
+
+if envoy_version != 5:
+    if ENVOY_ACCESS_TOKEN:
+        ENVOY_TOKEN = ENVOY_ACCESS_TOKEN
+        print(dt_string, "Using the manually configured Enphase access token")
+    else:
+        try:
+            ENVOY_TOKEN = TOKEN_FILE.read_text(encoding="utf-8").strip() if TOKEN_FILE.exists() else ""
+        except (OSError, UnicodeError):
+            ENVOY_TOKEN = ""
+            print(dt_string, "Could not read the cached Enphase access token")
+
+        if ENVOY_TOKEN:
+            print(dt_string, "Using the cached Enphase access token")
+        else:
+            try:
+                ENVOY_TOKEN = request_enphase_token()
+            except EnvoyAuthError as error:
+                raise SystemExit(str(error)) from None
 
 # The callback for when the client receives a CONNACK response from the server.
     # Subscribing after on_connect() means that if the connection is lost
@@ -226,9 +308,9 @@ client.on_disconnect = on_disconnect
 #client.on_log       = on_log
 client.username_pw_set(MQTT_USER, MQTT_PASSWORD)
 if DEBUG: print(dt_string, 'Will wait for mqtt connect')
-wait: client.connect(MQTT_HOST,int(MQTT_PORT), 30)
+client.connect(MQTT_HOST,int(MQTT_PORT), 30)
 if DEBUG: print(dt_string, 'Finished waiting for mqtt connect')
-wait: client.loop_start()
+client.loop_start()
 
 ## Generation of Envoy password based on serial number, copy from https://github.com/sarnau/EnphaseEnergy/passwordCalc.py
 ## Credits to Markus Fritze https://github.com/sarnau/EnphaseEnergy
@@ -280,85 +362,66 @@ def emupwGetMobilePasswd(serialNumber,userName,realm=None):
             password += cc
     return password
 
+def production_json_watts(readings):
+    if not isinstance(readings, dict):
+        return None
+
+    for measurement in ("consumption", "production"):
+        entries = readings.get(measurement)
+        if not isinstance(entries, list) or not entries or not isinstance(entries[0], dict):
+            continue
+        watts = entries[0].get("wNow")
+        if type(watts) is int or (type(watts) is float and math.isfinite(watts)):
+            return round(watts)
+    return None
+
+
 def scrape_stream_production():
-    global ENVOY_TOKEN
-    ENVOY_TOKEN = token_gen(ENVOY_TOKEN)
-    
+    poll_interval = get_float_option("POLL_INTERVAL", 1)
+    url = f"https://{ENVOY_HOST}/production.json"
     while True:
+        delay = RETRY_DELAY
         try:
-            url = 'http://%s/production.json' % ENVOY_HOST
-            headers = {"Authorization": "Bearer " + ENVOY_TOKEN}
-            stream = requests.get(url, timeout=5, verify=False, headers=headers)
-
-            if stream.status_code == 401:
-                print(dt_string, 'Failed to authenticate', stream, ' generating new token')
-                ENVOY_TOKEN = token_gen(None)
-                headers = {"Authorization": "Bearer " + ENVOY_TOKEN}
-                stream = requests.get(url, timeout=5, verify=False, headers=headers)
-            
-            elif stream.status_code != 200:
-                print(dt_string, 'Failed to connect to Envoy, got ', stream)
-
+            response, _ = get_authenticated_envoy(url)
+            if response.status_code != 200:
+                print(dt_string, f"Envoy /production.json returned HTTP {response.status_code}")
             else:
-                if is_json_valid(stream.content):
-                    json_data = stream.json()
-                    json_string = json.dumps(json_data)
-                    
-                    # Publiceer de volledige JSON naar MQTT
-                    client.publish(topic=MQTT_TOPIC, payload=json_string, qos=0)
-
-                    # Controleer of 'consumption' aanwezig is
-                    if 'consumption' in json_data and len(json_data['consumption']) > 0:
-                        wNow_value = round(json_data['consumption'][0]['wNow'])
-                        source = "consumption"
-                    
-                    # Als 'consumption' niet bestaat, gebruik 'production'
-                    elif 'production' in json_data and len(json_data['production']) > 0:
-                        wNow_value = round(json_data['production'][0]['wNow'])
-                        source = "production"
-                    
-                    else:
-                        print(dt_string, "No valid 'consumption' or 'production' data found.")
-                        continue  # Ga verder met de volgende iteratie
-
-                    # Publiceer de juiste waarde naar MQTT
-                    json_string_freeds = json.dumps(wNow_value)
-                    client.publish(topic=MQTT_TOPIC_FREEDS, payload=json_string_freeds, qos=0)
-                    print(dt_string, f"Published wNow from {source}: {wNow_value}")
-
-                    time.sleep(1)
-
-                else:
-                    print(dt_string, 'Invalid JSON Response:', stream.content)
-
-        except requests.exceptions.RequestException as e:
-            print(dt_string, 'Exception fetching stream data: %s' % e)
+                readings = response.json()
+                client.publish(topic=MQTT_TOPIC, payload=json.dumps(readings), qos=0)
+                watts = production_json_watts(readings)
+                if watts is not None:
+                    client.publish(topic=MQTT_TOPIC_FREEDS, payload=json.dumps(watts), qos=0)
+                elif DEBUG:
+                    print(dt_string, "No valid consumption or production wNow in /production.json")
+                delay = poll_interval
+        except EnvoyAuthError as error:
+            print(dt_string, str(error))
+            delay = max(RETRY_DELAY, 30)
+        except ValueError:
+            print(dt_string, "Invalid JSON response from /production.json")
+        except requests.RequestException as error:
+            print(dt_string, f"Could not read /production.json: {error}")
+        time.sleep(delay)
 
 def scrape_stream_livedata():
-    global ENVOY_TOKEN
-    ENVOY_TOKEN=token_gen(ENVOY_TOKEN)
+    poll_interval = get_float_option("POLL_INTERVAL", 0.6)
     activate_json={"enable": 1}
     while True:
+        delay = RETRY_DELAY  # default for errors, set to poll_interval on success
         try:
             url = 'https://%s/ivp/livedata/status' % ENVOY_HOST 
-            headers = {"Authorization": "Bearer " + ENVOY_TOKEN}
-            stream = requests.get(url, timeout=5, verify=False, headers=headers)
-            if stream.status_code == 401:
-                print(dt_string,'Failed to autenticate', stream, ' generating new token')
-                ENVOY_TOKEN=token_gen(None)
-                headers = {"Authorization": "Bearer " + ENVOY_TOKEN}
-                stream = requests.get(url, timeout=5, verify=False, headers=headers)
-            elif stream.status_code != 200:
+            stream, headers = get_authenticated_envoy(url)
+            if stream.status_code != 200:
                 print(dt_string,'Failed connect to Envoy got ', stream)
             elif is_json_valid(stream.content):
                 if stream.json()['connection']['sc_stream'] == 'disabled':
                     url_activate='https://%s/ivp/livedata/stream' % ENVOY_HOST
                     print(dt_string, 'Stream is not active, trying to enable')
-                    response_activate=requests.post(url_activate, verify=False, headers=headers, json=activate_json)
+                    response_activate=session.post(url_activate, verify=False, headers=headers, json=activate_json)
                     if is_json_valid(response_activate.content):
                         if response_activate.json()['sc_stream']=='enabled':
-                            stream = requests.get(url, stream=True, timeout=5, verify=False, headers=headers)
                             print(dt_string, 'Success, stream is active now')
+                            delay = poll_interval  # not an error, give the Envoy a moment for fresh data
                         else:
                             print(dt_string, 'Failed to activate stream ', response_activate.content)
                     else:
@@ -370,32 +433,27 @@ def scrape_stream_livedata():
                     if USE_FREEDS: 
                         json_string_freeds = json.dumps(round(stream.json()["meters"]["grid"]["agg_p_mw"]*0.001))
                         client.publish(topic= MQTT_TOPIC_FREEDS , payload= json_string_freeds, qos=0 )
-                    time.sleep(0.6)
+                    delay = poll_interval
             elif not is_json_valid(stream.content):
                 print(dt_string, 'Invalid Json Response:', stream.content)
 
-        except requests.exceptions.RequestException as e:
+        except EnvoyAuthError as error:
+            print(dt_string, str(error))
+            delay = max(RETRY_DELAY, 30)
+        except requests.RequestException as e:
             print(dt_string, ' Exception fetching stream data: %s' % e)
+        time.sleep(delay)
 
 def scrape_stream_meters():
-    global ENVOY_TOKEN
-    ENVOY_TOKEN=token_gen(ENVOY_TOKEN)
+    poll_interval = get_float_option("POLL_INTERVAL", 0.6)
     while True:
+        delay = RETRY_DELAY  # default for errors, set to poll_interval on success
         try:
             url = 'https://%s/ivp/meters/readings' % ENVOY_HOST
             if DEBUG: print(dt_string, 'Url:', url)
-            headers = {"Authorization": "Bearer " + ENVOY_TOKEN}
-            if DEBUG: print(dt_string, 'headers:', headers)
-            stream = requests.get(url, timeout=5, verify=False, headers=headers)
+            stream, _ = get_authenticated_envoy(url)
             if DEBUG: print(dt_string, 'stream:', stream.content)
-            if stream.status_code == 401:
-                print(dt_string,'Failed to autenticate', stream, ' generating new token')
-                ENVOY_TOKEN=token_gen(None)
-                headers = {"Authorization": "Bearer " + ENVOY_TOKEN}
-                if DEBUG: print(dt_string, 'headers after 401:', headers)
-                stream = requests.get(url, timeout=5, verify=False, headers=headers)
-                if DEBUG: print(dt_string, 'stream after 401:', stream.content)
-            elif stream.status_code != 200:
+            if stream.status_code != 200:
                 print(dt_string,'Failed connect to Envoy got ', stream)
                 if DEBUG: print(dt_string, 'stream after != 200:', stream.content)
             else:
@@ -407,25 +465,30 @@ def scrape_stream_meters():
                         json_string_freeds = json.dumps(round(stream.json()[1]["activePower"]))
                         if DEBUG: print(dt_string, 'Json freeds:', stream.json()[1]["activePower"])
                         client.publish(topic= MQTT_TOPIC_FREEDS , payload= json_string_freeds, qos=0 )
-                    time.sleep(0.6)
+                    delay = poll_interval
                 else:
                     print(dt_string, 'Invalid Json Response:', stream.content)
-        except requests.exceptions.RequestException as e:
+        except EnvoyAuthError as error:
+            print(dt_string, str(error))
+            delay = max(RETRY_DELAY, 30)
+        except requests.RequestException as e:
             print(dt_string, ' Exception fetching stream data: %s' % e)
+        time.sleep(delay)
 
 def scrape_stream():
     serial = serialNumber.encode("utf-8")
     ENVOY_PASSWORD=emupwGetMobilePasswd(serial, userName)
-    print(dt_string, 'Envoy password is', ENVOY_PASSWORD)
-    if DEBUG: print(dt_string, 'Username:',userName.decode())
     auth = HTTPDigestAuth(userName.decode(), ENVOY_PASSWORD)
-    if DEBUG: print(dt_string, 'auth:',auth)
     marker = b'data: '
     while True:
         try:
-            url = 'http://%s/stream/meter' % ENVOY_HOST
+            if ENVOY_USE_HTTPS:
+                url = 'https://%s/stream/meter' % ENVOY_HOST
+            else:
+                url = 'http://%s/stream/meter' % ENVOY_HOST
             if DEBUG: print(dt_string, 'Url:', url)
-            stream = requests.get(url, auth=auth, stream=True, timeout=5)
+            # Long-lived stream, reconnects are rare, so a shared session gives almost no benefit here. It is used anyway for consistency.
+            stream = session.get(url, auth=auth, stream=True, timeout=5)
 #            if DEBUG: print(dt_string, 'stream:', stream.content)
             for line in stream.iter_lines():
 #                if DEBUG: print(dt_string, 'Line:', line)
@@ -437,6 +500,7 @@ def scrape_stream():
                     client.publish(topic= MQTT_TOPIC , payload= json_string, qos=0 )
         except requests.exceptions.RequestException as e:
             print(dt_string, ' Exception fetching stream data: %s' % e)
+            time.sleep(RETRY_DELAY)
 
 def main():
     #Use url https://envoy.local/production.json

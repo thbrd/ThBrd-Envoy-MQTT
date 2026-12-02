@@ -1,3 +1,9 @@
+v1.0.27 2 december 2026
+
+- Bijgewerkt naar vk2him 1.0.25, met hergebruik van HTTPS-verbindingen en een instelbaar uitleesinterval.
+- Op D8 met de batterijoptie uit leest de app `/production.json` via HTTPS. De volledige JSON gaat naar `/envoy/json`. `Inverter/GridWatts` krijgt `consumption[0].wNow` of `production[0].wNow` als de verbruikswaarde ontbreekt.
+- De opstartcontrole probeert HTTPS als HTTP faalt. `ENVOY_ACCESS_TOKEN` biedt een alternatief voor automatische tokenaanvraag en aanmeldfouten tonen alleen de foutfase en statuscode.
+
  v1.0.26.2 Check voor consumption of production toegevoegd. 
 
  v1.0.26 Bugfix target toegevoegd
