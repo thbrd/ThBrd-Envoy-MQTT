@@ -4,7 +4,7 @@ Deze app leest je Enphase IQ Gateway lokaal uit en stuurt de gegevens naar je MQ
 
 ## Installeren in Home Assistant
 
-1. Voeg de ThBrd-repository toe aan je appstore. [Open de appstore met de repository](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2Fthbrd%2FEnphase-Envoy-mqtt-json-ThBrd)
+1. Voeg de ThBrd-repository toe aan je appstore. [Open de appstore met de repository](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2Fthbrd%2FThBrd-Envoy-MQTT)
 2. Zoek in **Instellingen → Apps → Appstore** naar **ThBrd - Envoy - MQTT** en installeer de app.
 3. Vul onder **Configuratie** de gegevens van je gateway en MQTT-broker in. Sla op en start de app.
 
