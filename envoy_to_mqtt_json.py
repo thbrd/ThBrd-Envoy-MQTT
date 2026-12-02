@@ -80,6 +80,9 @@ MQTT_TOPIC = get_option("MQTT_TOPIC", "/envoy/json")  # Use the same topic in yo
 MQTT_USER = get_option("MQTT_USER")     # As described in the Documentation for the HA Mosquito broker add-on, the MQTT user/password are the user setup for mqtt
 MQTT_PASSWORD = get_option("MQTT_PASSWORD")    # If you use an external broker, use those details instead
 ENVOY_HOST = get_option("ENVOY_HOST", "envoy.local")  # ** Enter envoy-s IP. Note - use FQDN and not envoy.local if issues connecting
+PRODUCTION_ENDPOINT = "/production.json"
+METER_READINGS_ENDPOINT = "/ivp/meters/readings"
+ENVOY_ENDPOINT = get_option("ENVOY_ENDPOINT", PRODUCTION_ENDPOINT)
 ENVOY_USE_HTTPS= get_bool_option("ENVOY_USE_HTTPS")
 ENVOY_USER= get_option("ENVOY_USER")
 ENVOY_USER_PASS= get_option("ENVOY_USER_PASS")
@@ -362,6 +365,12 @@ def emupwGetMobilePasswd(serialNumber,userName,realm=None):
             password += cc
     return password
 
+def rounded_watts(value):
+    if type(value) is int or (type(value) is float and math.isfinite(value)):
+        return round(value)
+    return None
+
+
 def production_json_watts(readings):
     if not isinstance(readings, dict):
         return None
@@ -370,15 +379,15 @@ def production_json_watts(readings):
         entries = readings.get(measurement)
         if not isinstance(entries, list) or not entries or not isinstance(entries[0], dict):
             continue
-        watts = entries[0].get("wNow")
-        if type(watts) is int or (type(watts) is float and math.isfinite(watts)):
-            return round(watts)
+        watts = rounded_watts(entries[0].get("wNow"))
+        if watts is not None:
+            return watts
     return None
 
 
 def scrape_stream_production():
     poll_interval = get_float_option("POLL_INTERVAL", 1)
-    url = f"https://{ENVOY_HOST}/production.json"
+    url = f"https://{ENVOY_HOST}{PRODUCTION_ENDPOINT}"
     while True:
         delay = RETRY_DELAY
         try:
@@ -446,10 +455,11 @@ def scrape_stream_livedata():
 
 def scrape_stream_meters():
     poll_interval = get_float_option("POLL_INTERVAL", 0.6)
+    url = f"https://{ENVOY_HOST}{METER_READINGS_ENDPOINT}"
+    publish_watts = USE_FREEDS or envoy_version == 8
     while True:
         delay = RETRY_DELAY  # default for errors, set to poll_interval on success
         try:
-            url = 'https://%s/ivp/meters/readings' % ENVOY_HOST
             if DEBUG: print(dt_string, 'Url:', url)
             stream, _ = get_authenticated_envoy(url)
             if DEBUG: print(dt_string, 'stream:', stream.content)
@@ -458,13 +468,14 @@ def scrape_stream_meters():
                 if DEBUG: print(dt_string, 'stream after != 200:', stream.content)
             else:
                 if is_json_valid(stream.content):
-                    if DEBUG: print(dt_string, 'Json Response:', stream.json())
-                    json_string = json.dumps(stream.json())
-                    client.publish(topic= MQTT_TOPIC , payload= json_string, qos=0 )
-                    if USE_FREEDS: 
-                        json_string_freeds = json.dumps(round(stream.json()[1]["activePower"]))
-                        if DEBUG: print(dt_string, 'Json freeds:', stream.json()[1]["activePower"])
-                        client.publish(topic= MQTT_TOPIC_FREEDS , payload= json_string_freeds, qos=0 )
+                    readings = stream.json()
+                    if DEBUG: print(dt_string, 'Json Response:', readings)
+                    client.publish(topic=MQTT_TOPIC, payload=json.dumps(readings), qos=0)
+                    if publish_watts and isinstance(readings, list) and len(readings) > 1:
+                        grid_meter = readings[1]
+                        watts = rounded_watts(grid_meter.get("activePower")) if isinstance(grid_meter, dict) else None
+                        if watts is not None:
+                            client.publish(topic=MQTT_TOPIC_FREEDS, payload=json.dumps(watts), qos=0)
                     delay = poll_interval
                 else:
                     print(dt_string, 'Invalid Json Response:', stream.content)
@@ -503,29 +514,25 @@ def scrape_stream():
             time.sleep(RETRY_DELAY)
 
 def main():
-    #Use url https://envoy.local/production.json
-    #stream_thread = threading.Thread(target=scrape_stream_production)
-
-    #Use this for batteries url https://envoy.local/ivp/livedata/status
-    #stream_thread = threading.Thread(target=scrape_stream_livedata)  
-
-    #Use url http://envoy.local/ivp/meters/reading
-    #stream_thread = threading.Thread(target=scrape_stream_meters)
-
     if envoy_version == 5:
-        stream_thread = threading.Thread(target=scrape_stream)
-        stream_thread.start()
+        stream_target = scrape_stream
     elif BATTERY_INSTALLED:
-        stream_thread = threading.Thread(target=scrape_stream_livedata)
-        stream_thread.start()        
+        stream_target = scrape_stream_livedata
     elif envoy_version == 8:
-        stream_thread = threading.Thread(target=scrape_stream_production)
-        stream_thread.start()
+        if ENVOY_ENDPOINT == PRODUCTION_ENDPOINT:
+            stream_target = scrape_stream_production
+        elif ENVOY_ENDPOINT == METER_READINGS_ENDPOINT:
+            stream_target = scrape_stream_meters
+        else:
+            raise SystemExit(f"Select {PRODUCTION_ENDPOINT} or {METER_READINGS_ENDPOINT} in ENVOY_ENDPOINT.")
+        print(dt_string, f"Reading D8 data from {ENVOY_ENDPOINT}")
     elif envoy_version == 7:
-        stream_thread = threading.Thread(target=scrape_stream_meters)
-        stream_thread.start()
+        stream_target = scrape_stream_meters
     else:
         print(dt_string,'Don''t know what version to use, will not start')
+        return
+
+    threading.Thread(target=stream_target).start()
 
 if __name__ == '__main__':
     main()

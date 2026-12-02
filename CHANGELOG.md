@@ -1,3 +1,10 @@
+v1.0.28 2 december 2026
+
+- De app en de appstore-repository heten ThBrd - Envoy - MQTT.
+- Op D8 met de batterijoptie uit kies je via `ENVOY_ENDPOINT` tussen `/production.json` (standaard) en `/ivp/meters/readings`.
+- De meterroute stuurt de volledige JSON naar `/envoy/json` en een geldige `activePower` van de tweede meter naar `Inverter/GridWatts`.
+- De Nederlandstalige README beschrijft de installatie, aanmelding, padkeuze en MQTT-uitvoer.
+
 v1.0.27 2 december 2026
 
 - Bijgewerkt naar vk2him 1.0.25, met hergebruik van HTTPS-verbindingen en een instelbaar uitleesinterval.

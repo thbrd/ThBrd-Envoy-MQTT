@@ -4,6 +4,7 @@
   "MQTT_PASSWORD": "mqtt.password",
   "MQTT_PORT": "1883",
   "ENVOY_HOST": "envoy.local",
+  "ENVOY_ENDPOINT": "/production.json",
   "ENVOY_USER": "secret",
   "ENVOY_PASSWORD": "secret",
   "ENVOY_USER_PASS": "secret",
