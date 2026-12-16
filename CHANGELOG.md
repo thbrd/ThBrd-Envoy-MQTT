@@ -1,3 +1,8 @@
+v1.0.30 16 december 2026
+
+- De app wacht na elke uitlezing van /production.json minimaal 15 seconden en geeft de Envoy 15 seconden om te antwoorden.
+- Na fouten loopt de pauze op tot twee minuten. Een geldige meting herstelt het normale interval.
+
 v1.0.29 16 december 2026
 
 - Automatische aanmelding via Entrez met Enlighten als tweede route.

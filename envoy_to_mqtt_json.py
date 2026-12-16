@@ -290,12 +290,14 @@ def production_json_watts(readings):
 
 
 def scrape_stream_production():
-    poll_interval = get_float_option("POLL_INTERVAL", 1)
+    poll_interval = max(15, get_float_option("POLL_INTERVAL", 15))
+    failures = 0
+    print(f"Production polling interval: {poll_interval}s, read timeout: 15s")
     url = f"https://{ENVOY_HOST}{PRODUCTION_ENDPOINT}"
     while True:
-        delay = max(1, RETRY_DELAY)
+        success = False
         try:
-            response, _, _ = gateway.get(url)
+            response, _, _ = gateway.get(url, timeout=15)
             if response.status_code != 200:
                 print(datetime.now().isoformat(timespec='seconds'), f"Envoy /production.json returned HTTP {response.status_code}")
             else:
@@ -304,16 +306,24 @@ def scrape_stream_production():
                 watts = production_json_watts(readings)
                 if watts is not None:
                     client.publish(topic=MQTT_TOPIC_FREEDS, payload=json.dumps(watts), qos=0)
-                elif DEBUG:
-                    print(datetime.now().isoformat(timespec='seconds'), "No valid consumption or production wNow in /production.json")
-                delay = poll_interval
+                    success = True
+                else:
+                    print("Missing valid wNow in /production.json")
         except EnvoyAuthError as error:
             print(datetime.now().isoformat(timespec='seconds'), str(error))
-            delay = max(RETRY_DELAY, 5)
         except ValueError:
             print(datetime.now().isoformat(timespec='seconds'), "Invalid JSON response from /production.json")
         except requests.RequestException as error:
             print(datetime.now().isoformat(timespec='seconds'), f"Could not read /production.json: {error}")
+        delay = poll_interval
+        if success:
+            failures = 0
+            if DEBUG:
+                print(f"Production published: {watts} W")
+        else:
+            failures = min(failures + 1, 4)
+            delay = max(poll_interval, RETRY_DELAY, 15 * 2 ** (failures - 1))
+            print(f"Retrying /production.json in {delay}s")
         time.sleep(delay)
 
 def scrape_stream_livedata():

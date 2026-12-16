@@ -150,7 +150,7 @@ class Gateway:
             log("Keeping existing session. Retrying in 60 seconds")
             time.sleep(60)
 
-    def get(self, url):
+    def get(self, url, timeout=5):
         with self.lock:
             current = self.active
             token, client = current
@@ -161,10 +161,10 @@ class Gateway:
         headers = {"Authorization": "Bearer " + token}
         if first:
             self.validate(client, token)
-        response = client.get(url, headers=headers, timeout=5, verify=False, allow_redirects=False)
+        response = client.get(url, headers=headers, timeout=timeout, verify=False, allow_redirects=False)
         if response.status_code == 401 and not first:
             if self.validate(client, token) == 200:
-                response = client.get(url, headers=headers, timeout=5, verify=False, allow_redirects=False)
+                response = client.get(url, headers=headers, timeout=timeout, verify=False, allow_redirects=False)
         if response.status_code == 401 and not self.manual:
             with self.lock:
                 if self.active is current:

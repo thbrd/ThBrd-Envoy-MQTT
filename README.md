@@ -21,8 +21,8 @@ Deze app leest je Enphase IQ Gateway lokaal uit en stuurt de gegevens naar je MQ
 | `MQTT_TOPIC` | Het topic voor de volledige JSON. Standaard `/envoy/json`. |
 | `BATTERY_INSTALLED` | Zet aan voor livegegevens van je Enphase-batterij. |
 | `USE_FREEDS` | Schakelt `Inverter/GridWatts` in voor de D7-meterroute en de batterijroute. Bij beide D8-keuzes met de batterijoptie uit wordt dit topic gepubliceerd zodra er een geldige wattwaarde is. |
-| `POLL_INTERVAL` | Optionele pauze na een geslaagde uitlezing. Standaard 1 seconde voor `/production.json` en 0,6 seconde voor meterstanden en livegegevens. |
-| `RETRY_DELAY` | Optionele pauze bij een mislukte uitlezing. Bij een aanmeldfout wacht de app minimaal 30 seconden. |
+| `POLL_INTERVAL` | Optionele pauze na een geslaagde uitlezing. Standaard en minimaal 15 seconden voor `/production.json` en 0,6 seconde voor meterstanden en livegegevens. |
+| `RETRY_DELAY` | Optionele pauze bij een mislukte uitlezing. Voor `/production.json` wacht de app bij opeenvolgende fouten 15, 30, 60 en daarna 120 seconden. Langere ingestelde pauzes blijven gelden. Een geldige meting herstelt het normale interval. De leestime-out is 15 seconden. |
 
 Sla een wijziging van `ENVOY_ENDPOINT` op en herstart de app. Je kunt via dezelfde keuzelijst terug naar `/production.json`. De gekozen D8-route verschijnt in het logboek.
 
