@@ -1,3 +1,9 @@
+v1.0.29 16 december 2026
+
+- Automatische aanmelding via Entrez met Enlighten als tweede route.
+- De app vernieuwt het token vijf minuten voor afloop op de achtergrond. Bij storingen probeert hij het na 60 seconden opnieuw en blijft de bestaande sessie beschikbaar.
+- De Envoy controleert een nieuw token voordat de app het opslaat. Actuele tijdstempels en directe loguitvoer.
+
 v1.0.28 2 december 2026
 
 - De app en de appstore-repository heten ThBrd - Envoy - MQTT.

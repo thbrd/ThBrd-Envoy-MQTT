@@ -28,7 +28,7 @@ Sla een wijziging van `ENVOY_ENDPOINT` op en herstart de app. Je kunt via dezelf
 
 ### Aanmelden bij Enphase
 
-Voor D7 en D8 vraagt de app automatisch een toegangstoken aan met `ENVOY_USER` en `ENVOY_USER_PASS`. Het wachtwoord is dat van je Enphase-account.
+Voor D7 en D8 vraagt de app automatisch een toegangstoken aan met `ENVOY_USER` en `ENVOY_USER_PASS`. De app probeert eerst Entrez en daarna Enlighten. De lokale Envoy controleert het token. De app hergebruikt de sessie en start vijf minuten voor de vervaldatum met vernieuwen. Bij een storing blijft de app de huidige sessie gebruiken zolang de gateway die accepteert. Na 60 seconden volgt een nieuwe poging. Een handmatig ingesteld token heeft voorrang en wordt niet automatisch vernieuwd.
 
 Als de automatische aanmelding faalt, bijvoorbeeld door tweestapsverificatie, kun je een token aanmaken voor jouw systeem en gateway. [Open het Enphase-tokenportaal](https://entrez.enphaseenergy.com)
 
