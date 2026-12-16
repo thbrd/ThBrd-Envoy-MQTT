@@ -15,6 +15,7 @@
 
 
 import json
+from envoy_auth import Gateway, EnvoyAuthError
 import urllib3
 import requests
 from requests.auth import HTTPDigestAuth
@@ -64,9 +65,7 @@ def get_float_option(key, default):
         return float(default)
 ##
 
-now = datetime.now()
-dt_string = now.strftime("%d/%m/%Y %H:%M:%S")
-#print ("date =", dt_string)
+
 
 #
 ##### Settings Start here
@@ -120,15 +119,15 @@ def read_envoy_info():
             response.raise_for_status()
             info = ET.fromstring(response.content)
         except (requests.RequestException, ET.ParseError) as error:
-            print(dt_string, f"Unable to read {url}: {error}")
+            print(datetime.now().isoformat(timespec='seconds'), f"Unable to read {url}: {error}")
             continue
 
         serial = (info.findtext(".//sn") or "").strip()
         firmware = (info.findtext(".//software") or "").strip()
         if serial and firmware:
-            print(dt_string, f"Read Envoy information via {scheme.upper()}")
+            print(datetime.now().isoformat(timespec='seconds'), f"Read Envoy information via {scheme.upper()}")
             return serial, firmware
-        print(dt_string, f"The response from {url} has no serial number or firmware version.")
+        print(datetime.now().isoformat(timespec='seconds'), f"The response from {url} has no serial number or firmware version.")
 
     raise SystemExit("Could not read Envoy information. Check ENVOY_HOST and HTTPS settings.")
 
@@ -142,112 +141,17 @@ elif firmware_version.startswith("D8."):
     envoy_version = 8
 else:
     raise SystemExit(f"Unsupported Envoy firmware version: {firmware_version}")
-print(dt_string, f"Detected Envoy firmware {firmware_version}")
+print(datetime.now().isoformat(timespec='seconds'), f"Detected Envoy firmware {firmware_version}")
 
 if USE_FREEDS or (envoy_version == 8 and not BATTERY_INSTALLED):
-    print(dt_string, "Publishing power readings to:", MQTT_TOPIC_FREEDS)
-
-
-class EnvoyAuthError(RuntimeError):
-    """An Enphase account or local access token could not be used."""
-
-
-def request_enphase_token():
-    if not ENVOY_USER or not ENVOY_USER_PASS:
-        raise EnvoyAuthError("Set ENVOY_USER and ENVOY_USER_PASS or provide ENVOY_ACCESS_TOKEN.")
-
-    print(dt_string, "Requesting a new Enphase access token")
-    try:
-        login = requests.post(
-            "https://enlighten.enphaseenergy.com/login/login.json?",
-            data={"user[email]": ENVOY_USER, "user[password]": ENVOY_USER_PASS},
-            timeout=15,
-        )
-    except requests.RequestException:
-        raise EnvoyAuthError("Could not reach Enphase Enlighten. Check internet access.") from None
-
-    if login.status_code != 200:
-        raise EnvoyAuthError(
-            f"Enphase sign-in failed (HTTP {login.status_code}). "
-            "Check your Enphase credentials or supply ENVOY_ACCESS_TOKEN."
-        )
-
-    try:
-        login_data = login.json()
-    except ValueError:
-        login_data = None
-    session_id = login_data.get("session_id") if isinstance(login_data, dict) else None
-    if not session_id:
-        raise EnvoyAuthError(
-            "Enphase sign-in did not return a session ID. "
-            "If your account uses two-step verification, supply ENVOY_ACCESS_TOKEN."
-        )
-
-    try:
-        response = requests.post(
-            "https://entrez.enphaseenergy.com/tokens",
-            json={"session_id": session_id, "serial_num": serialNumber, "username": ENVOY_USER},
-            timeout=15,
-        )
-    except requests.RequestException:
-        raise EnvoyAuthError("Could not reach the Enphase token service.") from None
-
-    if response.status_code != 200:
-        raise EnvoyAuthError(
-            f"Enphase token request failed (HTTP {response.status_code}). "
-            "Check that your Enphase account has access to this gateway or supply ENVOY_ACCESS_TOKEN."
-        )
-
-    token = response.text.strip()
-    parts = token.split(".")
-    if len(parts) != 3 or not all(parts) or any(character.isspace() for character in token):
-        raise EnvoyAuthError("Enphase returned an invalid access token. Supply ENVOY_ACCESS_TOKEN.")
-
-    try:
-        TOKEN_FILE.parent.mkdir(parents=True, exist_ok=True)
-        TOKEN_FILE.write_text(token, encoding="utf-8")
-    except OSError:
-        print(dt_string, "Could not cache the Enphase access token. It will be requested again at restart.")
-    print(dt_string, "Enphase access token received")
-    return token
-
-
-def get_authenticated_envoy(url):
-    global ENVOY_TOKEN
-    headers = {"Authorization": f"Bearer {ENVOY_TOKEN}"}
-    response = session.get(url, timeout=5, verify=False, headers=headers)
-
-    if response.status_code == 401 and not ENVOY_ACCESS_TOKEN:
-        ENVOY_TOKEN = request_enphase_token()
-        headers = {"Authorization": f"Bearer {ENVOY_TOKEN}"}
-        response = session.get(url, timeout=5, verify=False, headers=headers)
-
-    if response.status_code in (401, 403):
-        raise EnvoyAuthError(
-            f"The Envoy rejected the access token (HTTP {response.status_code}). "
-            "Check that the token is valid for this gateway and update ENVOY_ACCESS_TOKEN if needed."
-        )
-    return response, headers
+    print(datetime.now().isoformat(timespec='seconds'), "Publishing power readings to:", MQTT_TOPIC_FREEDS)
 
 
 if envoy_version != 5:
-    if ENVOY_ACCESS_TOKEN:
-        ENVOY_TOKEN = ENVOY_ACCESS_TOKEN
-        print(dt_string, "Using the manually configured Enphase access token")
-    else:
-        try:
-            ENVOY_TOKEN = TOKEN_FILE.read_text(encoding="utf-8").strip() if TOKEN_FILE.exists() else ""
-        except (OSError, UnicodeError):
-            ENVOY_TOKEN = ""
-            print(dt_string, "Could not read the cached Enphase access token")
+    gateway = Gateway(ENVOY_HOST, serialNumber, ENVOY_USER, ENVOY_USER_PASS,
+                      ENVOY_ACCESS_TOKEN, TOKEN_FILE)
+    threading.Thread(target=gateway.run, daemon=True).start()
 
-        if ENVOY_TOKEN:
-            print(dt_string, "Using the cached Enphase access token")
-        else:
-            try:
-                ENVOY_TOKEN = request_enphase_token()
-            except EnvoyAuthError as error:
-                raise SystemExit(str(error)) from None
 
 # The callback for when the client receives a CONNACK response from the server.
     # Subscribing after on_connect() means that if the connection is lost
@@ -274,22 +178,22 @@ def on_connect(client, userdata, flags, rc):
     5: Refused . not authorised (MQTT v3.1 broker only)
     """
     if rc == 0:
-        print(dt_string,"Connected to %s:%s" % (MQTT_HOST, MQTT_PORT))
+        print(datetime.now().isoformat(timespec='seconds'),"Connected to %s:%s" % (MQTT_HOST, MQTT_PORT))
         # Subscribe to our incoming topic
         client.subscribe(MQTT_TOPIC)
-        print(dt_string,'Subscribed to MQTT_TOPIC:', "{0}".format(MQTT_TOPIC))
+        print(datetime.now().isoformat(timespec='seconds'),'Subscribed to MQTT_TOPIC:', "{0}".format(MQTT_TOPIC))
     elif rc == 1:
-        print(dt_string," Connection refused - unacceptable protocol version")
+        print(datetime.now().isoformat(timespec='seconds')," Connection refused - unacceptable protocol version")
     elif rc == 2:
-        print(dt_string," Connection refused - identifier rejected")
+        print(datetime.now().isoformat(timespec='seconds')," Connection refused - identifier rejected")
     elif rc == 3:
-        print(dt_string," Connection refused - server unavailable")
+        print(datetime.now().isoformat(timespec='seconds')," Connection refused - server unavailable")
     elif rc == 4:
-        print(dt_string," Connection refused - bad user name or password")
+        print(datetime.now().isoformat(timespec='seconds')," Connection refused - bad user name or password")
     elif rc == 5:
-        print(dt_string," Connection refused - not authorised")
+        print(datetime.now().isoformat(timespec='seconds')," Connection refused - not authorised")
     else:
-        print(dt_string," Connection failed - result code %d" % (rc))
+        print(datetime.now().isoformat(timespec='seconds')," Connection failed - result code %d" % (rc))
 
 def on_publish(client, userdata, mid) :
     print("mid: {0}".format(str(mid)))
@@ -310,9 +214,9 @@ client.on_disconnect = on_disconnect
 # Uncomment to enable debug messages
 #client.on_log       = on_log
 client.username_pw_set(MQTT_USER, MQTT_PASSWORD)
-if DEBUG: print(dt_string, 'Will wait for mqtt connect')
+if DEBUG: print(datetime.now().isoformat(timespec='seconds'), 'Will wait for mqtt connect')
 client.connect(MQTT_HOST,int(MQTT_PORT), 30)
-if DEBUG: print(dt_string, 'Finished waiting for mqtt connect')
+if DEBUG: print(datetime.now().isoformat(timespec='seconds'), 'Finished waiting for mqtt connect')
 client.loop_start()
 
 ## Generation of Envoy password based on serial number, copy from https://github.com/sarnau/EnphaseEnergy/passwordCalc.py
@@ -389,11 +293,11 @@ def scrape_stream_production():
     poll_interval = get_float_option("POLL_INTERVAL", 1)
     url = f"https://{ENVOY_HOST}{PRODUCTION_ENDPOINT}"
     while True:
-        delay = RETRY_DELAY
+        delay = max(1, RETRY_DELAY)
         try:
-            response, _ = get_authenticated_envoy(url)
+            response, _, _ = gateway.get(url)
             if response.status_code != 200:
-                print(dt_string, f"Envoy /production.json returned HTTP {response.status_code}")
+                print(datetime.now().isoformat(timespec='seconds'), f"Envoy /production.json returned HTTP {response.status_code}")
             else:
                 readings = response.json()
                 client.publish(topic=MQTT_TOPIC, payload=json.dumps(readings), qos=0)
@@ -401,56 +305,56 @@ def scrape_stream_production():
                 if watts is not None:
                     client.publish(topic=MQTT_TOPIC_FREEDS, payload=json.dumps(watts), qos=0)
                 elif DEBUG:
-                    print(dt_string, "No valid consumption or production wNow in /production.json")
+                    print(datetime.now().isoformat(timespec='seconds'), "No valid consumption or production wNow in /production.json")
                 delay = poll_interval
         except EnvoyAuthError as error:
-            print(dt_string, str(error))
-            delay = max(RETRY_DELAY, 30)
+            print(datetime.now().isoformat(timespec='seconds'), str(error))
+            delay = max(RETRY_DELAY, 5)
         except ValueError:
-            print(dt_string, "Invalid JSON response from /production.json")
+            print(datetime.now().isoformat(timespec='seconds'), "Invalid JSON response from /production.json")
         except requests.RequestException as error:
-            print(dt_string, f"Could not read /production.json: {error}")
+            print(datetime.now().isoformat(timespec='seconds'), f"Could not read /production.json: {error}")
         time.sleep(delay)
 
 def scrape_stream_livedata():
     poll_interval = get_float_option("POLL_INTERVAL", 0.6)
     activate_json={"enable": 1}
     while True:
-        delay = RETRY_DELAY  # default for errors, set to poll_interval on success
+        delay = max(1, RETRY_DELAY)  # default for errors, set to poll_interval on success
         try:
             url = 'https://%s/ivp/livedata/status' % ENVOY_HOST 
-            stream, headers = get_authenticated_envoy(url)
+            stream, headers, local = gateway.get(url)
             if stream.status_code != 200:
-                print(dt_string,'Failed connect to Envoy got ', stream)
+                print(datetime.now().isoformat(timespec='seconds'),'Failed connect to Envoy got ', stream)
             elif is_json_valid(stream.content):
                 if stream.json()['connection']['sc_stream'] == 'disabled':
                     url_activate='https://%s/ivp/livedata/stream' % ENVOY_HOST
-                    print(dt_string, 'Stream is not active, trying to enable')
-                    response_activate=session.post(url_activate, verify=False, headers=headers, json=activate_json)
+                    print(datetime.now().isoformat(timespec='seconds'), 'Stream is not active, trying to enable')
+                    response_activate=local.post(url_activate, timeout=5, allow_redirects=False, verify=False, headers=headers, json=activate_json)
                     if is_json_valid(response_activate.content):
                         if response_activate.json()['sc_stream']=='enabled':
-                            print(dt_string, 'Success, stream is active now')
+                            print(datetime.now().isoformat(timespec='seconds'), 'Success, stream is active now')
                             delay = poll_interval  # not an error, give the Envoy a moment for fresh data
                         else:
-                            print(dt_string, 'Failed to activate stream ', response_activate.content)
+                            print(datetime.now().isoformat(timespec='seconds'), 'Failed to activate stream ', response_activate.content)
                     else:
-                        print(dt_string, 'Invalid Json Response:', response_activate.content)
+                        print(datetime.now().isoformat(timespec='seconds'), 'Invalid Json Response:', response_activate.content)
                 else:
                     json_string = json.dumps(stream.json())
-                    #print(dt_string, 'Json Response:', json_string)
+                    #print(datetime.now().isoformat(timespec='seconds'), 'Json Response:', json_string)
                     client.publish(topic= MQTT_TOPIC , payload= json_string, qos=0 )
                     if USE_FREEDS: 
                         json_string_freeds = json.dumps(round(stream.json()["meters"]["grid"]["agg_p_mw"]*0.001))
                         client.publish(topic= MQTT_TOPIC_FREEDS , payload= json_string_freeds, qos=0 )
                     delay = poll_interval
             elif not is_json_valid(stream.content):
-                print(dt_string, 'Invalid Json Response:', stream.content)
+                print(datetime.now().isoformat(timespec='seconds'), 'Invalid Json Response:', stream.content)
 
         except EnvoyAuthError as error:
-            print(dt_string, str(error))
-            delay = max(RETRY_DELAY, 30)
+            print(datetime.now().isoformat(timespec='seconds'), str(error))
+            delay = max(RETRY_DELAY, 5)
         except requests.RequestException as e:
-            print(dt_string, ' Exception fetching stream data: %s' % e)
+            print(datetime.now().isoformat(timespec='seconds'), ' Exception fetching stream data: %s' % e)
         time.sleep(delay)
 
 def scrape_stream_meters():
@@ -458,18 +362,18 @@ def scrape_stream_meters():
     url = f"https://{ENVOY_HOST}{METER_READINGS_ENDPOINT}"
     publish_watts = USE_FREEDS or envoy_version == 8
     while True:
-        delay = RETRY_DELAY  # default for errors, set to poll_interval on success
+        delay = max(1, RETRY_DELAY)  # default for errors, set to poll_interval on success
         try:
-            if DEBUG: print(dt_string, 'Url:', url)
-            stream, _ = get_authenticated_envoy(url)
-            if DEBUG: print(dt_string, 'stream:', stream.content)
+            if DEBUG: print(datetime.now().isoformat(timespec='seconds'), 'Url:', url)
+            stream, _, _ = gateway.get(url)
+            if DEBUG: print(datetime.now().isoformat(timespec='seconds'), 'stream:', stream.content)
             if stream.status_code != 200:
-                print(dt_string,'Failed connect to Envoy got ', stream)
-                if DEBUG: print(dt_string, 'stream after != 200:', stream.content)
+                print(datetime.now().isoformat(timespec='seconds'),'Failed connect to Envoy got ', stream)
+                if DEBUG: print(datetime.now().isoformat(timespec='seconds'), 'stream after != 200:', stream.content)
             else:
                 if is_json_valid(stream.content):
                     readings = stream.json()
-                    if DEBUG: print(dt_string, 'Json Response:', readings)
+                    if DEBUG: print(datetime.now().isoformat(timespec='seconds'), 'Json Response:', readings)
                     client.publish(topic=MQTT_TOPIC, payload=json.dumps(readings), qos=0)
                     if publish_watts and isinstance(readings, list) and len(readings) > 1:
                         grid_meter = readings[1]
@@ -478,12 +382,12 @@ def scrape_stream_meters():
                             client.publish(topic=MQTT_TOPIC_FREEDS, payload=json.dumps(watts), qos=0)
                     delay = poll_interval
                 else:
-                    print(dt_string, 'Invalid Json Response:', stream.content)
+                    print(datetime.now().isoformat(timespec='seconds'), 'Invalid Json Response:', stream.content)
         except EnvoyAuthError as error:
-            print(dt_string, str(error))
-            delay = max(RETRY_DELAY, 30)
+            print(datetime.now().isoformat(timespec='seconds'), str(error))
+            delay = max(RETRY_DELAY, 5)
         except requests.RequestException as e:
-            print(dt_string, ' Exception fetching stream data: %s' % e)
+            print(datetime.now().isoformat(timespec='seconds'), ' Exception fetching stream data: %s' % e)
         time.sleep(delay)
 
 def scrape_stream():
@@ -497,20 +401,20 @@ def scrape_stream():
                 url = 'https://%s/stream/meter' % ENVOY_HOST
             else:
                 url = 'http://%s/stream/meter' % ENVOY_HOST
-            if DEBUG: print(dt_string, 'Url:', url)
+            if DEBUG: print(datetime.now().isoformat(timespec='seconds'), 'Url:', url)
             # Long-lived stream, reconnects are rare, so a shared session gives almost no benefit here. It is used anyway for consistency.
             stream = session.get(url, auth=auth, stream=True, timeout=5)
-#            if DEBUG: print(dt_string, 'stream:', stream.content)
+#            if DEBUG: print(datetime.now().isoformat(timespec='seconds'), 'stream:', stream.content)
             for line in stream.iter_lines():
-#                if DEBUG: print(dt_string, 'Line:', line)
+#                if DEBUG: print(datetime.now().isoformat(timespec='seconds'), 'Line:', line)
                 if line.startswith(marker):
-                    if DEBUG: print(dt_string, 'Line marker:', line)
+                    if DEBUG: print(datetime.now().isoformat(timespec='seconds'), 'Line marker:', line)
                     data = json.loads(line.replace(marker, b''))
-#                    if DEBUG: print(dt_string, 'Data:', data)
+#                    if DEBUG: print(datetime.now().isoformat(timespec='seconds'), 'Data:', data)
                     json_string = json.dumps(data)                                   
                     client.publish(topic= MQTT_TOPIC , payload= json_string, qos=0 )
         except requests.exceptions.RequestException as e:
-            print(dt_string, ' Exception fetching stream data: %s' % e)
+            print(datetime.now().isoformat(timespec='seconds'), ' Exception fetching stream data: %s' % e)
             time.sleep(RETRY_DELAY)
 
 def main():
@@ -525,11 +429,11 @@ def main():
             stream_target = scrape_stream_meters
         else:
             raise SystemExit(f"Select {PRODUCTION_ENDPOINT} or {METER_READINGS_ENDPOINT} in ENVOY_ENDPOINT.")
-        print(dt_string, f"Reading D8 data from {ENVOY_ENDPOINT}")
+        print(datetime.now().isoformat(timespec='seconds'), f"Reading D8 data from {ENVOY_ENDPOINT}")
     elif envoy_version == 7:
         stream_target = scrape_stream_meters
     else:
-        print(dt_string,'Don''t know what version to use, will not start')
+        print(datetime.now().isoformat(timespec='seconds'),'Don''t know what version to use, will not start')
         return
 
     threading.Thread(target=stream_target).start()

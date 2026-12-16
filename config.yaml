@@ -1,6 +1,6 @@
 name: "ThBrd - Envoy - MQTT"
 description: "Leest de Enphase IQ Gateway lokaal uit en publiceert naar MQTT."
-version: "1.0.28"
+version: "1.0.29"
 slug: "envoy_to_mqtt_json"
 init: false
 arch:
